@@ -26,12 +26,12 @@ class Settings(BaseSettings):
 
     @property
     def chat_completions(self) -> bool:
-        return bool(self.openai_api_key and not self.project_key)
+        return bool(self.openai_api_key and self.openai_model and not self.project_key)
 
     @model_validator(mode="after")
     def configure_models(self):
         if self.chat_completions:
-            if not self.openai_model or not self.openai_base_url:
+            if not self.openai_base_url:
                 raise ValueError("Chat Completions 需要配置 OPENAI_MODEL 和 OPENAI_BASE_URL")
             if "verification_model" not in self.model_fields_set:
                 self.verification_model = self.openai_model

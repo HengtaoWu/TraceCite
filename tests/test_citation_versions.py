@@ -6,13 +6,18 @@ from scholar_agent.agent.agno_team import _unavailable_record
 from scholar_agent.agent.decisions import classify_citation_contexts, merge_papers, target_clauses
 from scholar_agent.clients.arxiv_client import ArxivClient, arxiv_identifier
 from scholar_agent.clients.cache import LocalCache
-from scholar_agent.clients.fulltext import FulltextSearch, metadata_key, publisher_pdf
+from scholar_agent.clients.fulltext import FulltextSearch, metadata_key, public_pdf_url, publisher_pdf
 from scholar_agent.models import AuthorInfo, CitationIntent, PaperMetadata, ParsedDocument, ParsedSection
 from scholar_agent.parser.pdf_parser import find_citation_contexts
 from scholar_agent.storage.sqlite_store import ScholarSQLiteStore
 
 
 class CitationVersionTests(unittest.TestCase):
+    def test_openreview_pdf_retains_paper_id(self):
+        url = "https://openreview.net/pdf?id=S1efxTVYDr"
+        self.assertEqual(public_pdf_url(url), url)
+        self.assertEqual(public_pdf_url(url + "#page=2"), url)
+
     def test_unavailable_preprint_is_recorded_without_using_quota(self):
         target = PaperMetadata(paper_id="10.21437/Interspeech.2022-10466",
                                title="MSDWild: Multi-modal Speaker Diarization Dataset in the Wild")

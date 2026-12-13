@@ -63,7 +63,6 @@ from scholar_agent.clients.fulltext import FulltextSearch
 from scholar_agent.agent.llm import BudgetExhausted, completed_content, current_usage, reserve_request
 from scholar_agent.agent.run_control import checkpoint
 from scholar_agent.agent.attribution import audit_projects
-from scholar_agent.parser.pdf_parser import parse_pdf_with_docling
 from scholar_agent.prompts import CITATION_TOOLS
 from scholar_agent.report.exporter import build_restrained_report, export_outputs
 from scholar_agent.storage.sqlite_store import ScholarSQLiteStore, build_sqlite_agent_tools
@@ -1782,13 +1781,14 @@ async def _investigate(query, settings, use_llm, use_mcp, on_step, preloaded_age
             if query.ecosystem_scope != "positive":
                 downloads = await asyncio.gather(*(prefetch_fulltext(rep, rep) for rep in representative_papers))
                 for rep, search in zip(representative_papers, downloads, strict=True):
-                    eco_traces.extend(search.traces)
                     if search.path:
                         await checkpoint()
+                        document = await asyncio.to_thread(search.parse_first)
                         rep.pdf_source = search.source
-                        document = await asyncio.to_thread(parse_pdf_with_docling, search.path, search.version, cache)
-                        documents[rep.paper_id] = document
-                        rep.code_urls, rep.hf_urls = document.code_urls, document.hf_urls
+                        if document is not None:
+                            documents[rep.paper_id] = document
+                            rep.code_urls, rep.hf_urls = document.code_urls, document.hf_urls
+                    eco_traces.extend(search.traces)
             client = EcosystemClient(cache, github_token=settings.github_token, hf_token=settings.hf_token)
             with client.client:
                 candidates = await asyncio.to_thread(client.collect, query, representative_papers, evidence_records, eco_traces)

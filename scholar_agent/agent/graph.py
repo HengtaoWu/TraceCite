@@ -1,7 +1,7 @@
 from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 
-from scholar_agent.clients.fulltext import FulltextSearch
+from scholar_agent.clients.fulltext import FulltextSearch, PdfParseFailed
 from scholar_agent.agent.credentials import annotate, eligible_authors, identity, reviewed_sources
 from scholar_agent.agent.decisions import (
     classify_citation_contexts,
@@ -166,8 +166,19 @@ def build_investigation_graph(settings: Settings, use_llm: bool = True):
                 ).start()
                 item_traces = search.traces
 
-                if search.source is None:
+                parsed_doc = None
+                if search.source is not None:
+                    try:
+                        parsed_doc, contexts = search.locate(rep)
+                    except PdfParseFailed as error:
+                        cov.parse_failed += 1
+                        rationale = str(error)
+                else:
                     cov.fulltext_unavailable += 1
+                    rationale = "未能获取可用开放全文，停止内容推断。"
+
+                if parsed_doc is None:
+                    unavailable = search.source is None
                     global_traces.extend(item_traces)
                     records.append(
                         EvidenceRecord(
@@ -176,23 +187,25 @@ def build_investigation_graph(settings: Settings, use_llm: bool = True):
                             valid_citation=False,
                             target_paper_title=rep.title,
                             citing_paper_title=cp.title,
-                            citing_paper_url=cp.landing_url,
+                            citing_paper_url=search.url,
+                            pdf_source=search.source,
+                            citing_authors=cp.authors,
                             citing_paper_year=cp.year,
                             citing_venue=cp.venue,
-                            version_read=search.version, check_status="UNAVAILABLE", citing_paper_id=cp.paper_id,
-                            section_location="未获取全文",
+                            version_read=search.version, citing_paper_id=cp.paper_id,
+                            check_status="UNAVAILABLE" if unavailable else "PARSE_FAILED",
+                            section_location="未获取全文" if unavailable else "全文解析失败",
                             verbatim_quote="",
-                            citation_intent=CitationIntent.FULLTEXT_UNAVAILABLE,
+                            citation_intent=CitationIntent.FULLTEXT_UNAVAILABLE if unavailable else None,
                             include_in_positive_summary=False,
                             decision_trace=item_traces,
-                            rationale="未能获取可用开放全文，停止内容推断。",
+                            rationale=rationale,
                             is_influential_s2=cp.is_influential,
                         )
                     )
                     continue
 
                 cov.fulltext_fetched += 1
-                parsed_doc, contexts = search.locate(rep)
                 cp.code_urls = parsed_doc.code_urls
                 cp.hf_urls = parsed_doc.hf_urls
 

@@ -3,7 +3,7 @@ import re
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 from xml.etree.ElementTree import ParseError
 
 import httpx
@@ -24,6 +24,17 @@ from scholar_agent.parser.pdf_parser import IncompleteConversion, find_citation_
 REFRESH_SECONDS = 24 * 60 * 60
 
 
+class PdfParseFailed(RuntimeError):
+    pass
+
+
+def public_pdf_url(url: str) -> str:
+    parts = urlsplit(url)
+    identifiers = {"id", "paperid", "article", "articleid", "arnumber", "doi", "handle", "version", "fileid"}
+    query = urlencode([(key, value) for key, value in parse_qsl(parts.query) if key.lower() in identifiers])
+    return parts._replace(query=query, fragment="").geturl()
+
+
 def metadata_key(paper: PaperMetadata) -> str:
     return LocalCache._hash_key("\n".join([
         paper.paper_id, paper.doi, paper.arxiv_id, _normalize_title(paper.title),
@@ -34,6 +45,9 @@ def metadata_key(paper: PaperMetadata) -> str:
 
 def current_source(cache: LocalCache, source: PdfSource | None, paper: PaperMetadata, use_arxiv: bool) -> bool:
     if not source or source.metadata_key != metadata_key(paper):
+        return False
+    parts = urlsplit(source.url)
+    if parts.hostname == "openreview.net" and parts.path == "/pdf" and not parts.query:
         return False
     if source.arxiv_id and not use_arxiv:
         return False
@@ -189,7 +203,7 @@ class FulltextSearch:
             status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
             if not url.startswith("https://arxiv.org/pdf/") or url.endswith(".pdf") or status in (401, 403, 429):
                 raise
-            self._trace(url.split("?")[0], f"{type(error).__name__}，检查同一版本的 .pdf 链接")
+            self._trace(public_pdf_url(url), f"{type(error).__name__}，检查同一版本的 .pdf 链接")
             response = httpx.get(f"{url}.pdf", timeout=self.timeout, follow_redirects=True, headers=headers)
             response.raise_for_status()
         data = response.content
@@ -205,11 +219,13 @@ class FulltextSearch:
         if not path.exists() or file_digest(path) != digest:
             self.cache.write_atomic(path, data)
         # 出版社重定向可能附带临时签名，仅保留可公开访问的入口。
-        public_url = url if response.url.query else final_url
+        public_url = public_pdf_url(final_url)
+        if response.url.query and not urlsplit(public_url).query:
+            public_url = public_pdf_url(url)
         if arxiv_id and "v" in arxiv_id:
             public_url = f"https://arxiv.org/pdf/{arxiv_id}"
         doi = identity.doi or (self.paper.doi if version == "PUBLISHER_PDF" else "")
-        source = PdfSource(url=public_url.split("?")[0], version=version, sha256=digest,
+        source = PdfSource(url=public_url, version=version, sha256=digest,
                            checked_at=time.time(), arxiv_id=arxiv_id, doi=doi,
                            identity=identity.basis, metadata_key=metadata_key(self.paper))
         self.cache.set_json("pdf_identity", key, source.model_dump())
@@ -223,7 +239,7 @@ class FulltextSearch:
             if url in urls or (not self.use_arxiv and arxiv_identifier(url)):
                 continue
             urls.add(url)
-            label = f"{version} · {url.split('?')[0]}"
+            label = f"{version} · {public_pdf_url(url)}"
             try:
                 source = self._download(url, version)
             except (httpx.HTTPError, httpx.InvalidURL, pdfium.PdfiumError, PdfMismatch) as error:
@@ -244,36 +260,45 @@ class FulltextSearch:
         self.source = next(self._versions, None)
         return self
 
-    def locate(self, target: PaperMetadata) -> tuple[ParsedDocument, list[CitationContext]]:
+    def _parsed_versions(self) -> Iterator[ParsedDocument]:
         if not self.source:
             raise ValueError("没有通过身份核验的 PDF")
-        last_parsed = None
-        missing = []
         while self.source:
             thread_checkpoint()
             try:
                 doc = parse_pdf_with_docling(self.path, self.version, self.cache)
-            except (ConversionError, pdfium.PdfiumError, TimeoutError, ValueError, IncompleteConversion) as error:
+            except (ConversionError, pdfium.PdfiumError, FileNotFoundError, TimeoutError, ValueError, IncompleteConversion) as error:
+                if isinstance(error, FileNotFoundError) and self.path.is_file():
+                    raise
                 self._trace(self.version, f"解析失败 {type(error).__name__}")
             else:
                 if doc.source_sha256 != self.source.sha256:
                     raise RuntimeError("解析期间 PDF 内容发生变化")
-                contexts = find_citation_contexts(doc, target)
-                if contexts:
-                    self.source = self.source.model_copy(update={"versions_without_citation": missing})
-                    self._trace(self.version, f"定位到 {len(contexts)} 处引用，选用此版本")
-                    return doc, contexts
-                missing.append(self.version)
-                self._trace(self.version, "未定位目标引用，继续检查其他版本")
-                last_parsed = self.source, doc
+                yield doc
             candidate = next(self._versions, None)
             if not candidate:
                 break
             self.source = candidate
+
+    def parse_first(self) -> ParsedDocument | None:
+        return next(self._parsed_versions(), None)
+
+    def locate(self, target: PaperMetadata) -> tuple[ParsedDocument, list[CitationContext]]:
+        last_parsed = None
+        missing = []
+        for doc in self._parsed_versions():
+            contexts = find_citation_contexts(doc, target)
+            if contexts:
+                self.source = self.source.model_copy(update={"versions_without_citation": missing})
+                self._trace(self.version, f"定位到 {len(contexts)} 处引用，选用此版本")
+                return doc, contexts
+            missing.append(self.version)
+            self._trace(self.version, "未定位目标引用，继续检查其他版本")
+            last_parsed = self.source, doc
         if last_parsed:
             self.source, doc = last_parsed
             return doc, []
-        raise RuntimeError("所有通过身份核验的版本均未成功解析")
+        raise PdfParseFailed("所有通过身份核验的版本均未成功解析")
 
 
 def acquire_fulltext_with_fallback(
