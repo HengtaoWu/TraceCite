@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from scholar_agent.agent.decisions import citation_batch_prompt, citation_review_batches
 from scholar_agent.clients.cache import LocalCache
+from scholar_agent.clients.fulltext import current_source
 from scholar_agent.config import Settings
 from scholar_agent.models import InvestigationResult, ScholarQuery
 from scholar_agent.parser.pdf_parser import find_citation_contexts, load_parsed, parser_signature
@@ -39,13 +40,18 @@ def audit_signature(target, citing, contexts, model_tag: str) -> str:
     return digest([model_tag, prompts, [ctx.model_dump(mode="json") for ctx in contexts]])
 
 
-def reusable(record, target, citing, cache: LocalCache, model_tag: str) -> bool:
+def reusable(record, target, citing, cache: LocalCache, model_tag: str, use_arxiv: bool = True) -> bool:
     if not record or not record.valid_citation or not record.context or not record.audit_signature:
         return False
     if (record.citing_paper_year != citing.year or record.target_paper_title != target.title
             or record.citing_paper_title != citing.title or record.parser_signature != parser_signature()):
         return False
-    pdf = cache.get_pdf_path(f"{citing.paper_id}:{record.citing_paper_url}")
+    source = record.pdf_source
+    if not current_source(cache, source, citing, use_arxiv):
+        return False
+    if (source.sha256, source.url, source.version) != (record.document_sha256, record.citing_paper_url, record.version_read):
+        return False
+    pdf = cache.source_path(source, citing.paper_id, source.url)
     doc = load_parsed(pdf, record.version_read, cache, record.document_sha256)
     if doc is None or parsed_digest(doc) != record.parsed_sha256:
         return False
@@ -72,7 +78,8 @@ class ResearchLibrary:
         params["sources"] = sorted(params["sources"])
         self.query_key = digest(params)
         model = settings.openai_model if use_llm else "rule"
-        engine = [settings.route("audit"), settings.openai_base_url, "responses", version("agno"), bool(CITATION_TOOLS)] if use_llm else [model]
+        protocol = "chat" if settings.chat_completions else "responses"
+        engine = [settings.route("audit"), settings.openai_base_url, protocol, version("agno"), bool(CITATION_TOOLS)] if use_llm else [model]
         self.prompt_tag = digest(engine)
         classification = file_versions("agent/decisions.py", *prompt_files(*CITATION_TEMPLATES))
         verification = settings.route("verification") if use_llm else None
@@ -82,7 +89,7 @@ class ResearchLibrary:
             [settings.route("report"), settings.route("credentials")] if use_llm else [],
             file_versions("agent/agno_team.py", "agent/credentials.py", "agent/credential_sources.json",
                           "agent/byline.py", "agent/verified_bylines.json", "agent/llm.py",
-                          "report/review.py", "parser/pdf_parser.py",
+                          "report/review.py", "parser/pdf_parser.py", "parser/pdf_identity.py", "clients/arxiv_client.py",
                           "clients/academic_search.py", "clients/openalex.py", "clients/semantic_scholar.py",
                           "clients/fulltext.py", "clients/honors.py", "clients/ecosystem.py",
                           "agent/attribution.py", "prompts/attribution.txt",

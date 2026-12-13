@@ -1,4 +1,5 @@
 import asyncio
+import json
 import threading
 import time
 from collections import deque
@@ -69,7 +70,7 @@ def completed_content(response: RunOutput) -> Any:
 class LLMClient:
     def __init__(self, settings: Settings) -> None:
         if not settings.openai_api_key:
-            raise ValueError("OPENAI_PROJECT_KEY 未配置，请在 .env 或环境变量中设置。")
+            raise ValueError("请配置 OPENAI_PROJECT_KEY 或 Chat Completions 模型参数。")
         self.model = settings.openai_model
         self.settings = settings
         self.client = OpenAI(
@@ -79,10 +80,25 @@ class LLMClient:
             max_retries=0,
         )
 
+    def _chat(self, model: str, system_prompt: str, user_prompt: str, schema: type[BaseModel] | None = None) -> str:
+        options = {}
+        if schema:
+            options["response_format"] = {"type": "json_object"}
+            system_prompt += "\n仅返回符合以下 schema 的 JSON 对象。\n" + json.dumps(schema.model_json_schema(), ensure_ascii=False)
+        resp = self.client.chat.completions.create(
+            model=model, messages=[{"role": "system", "content": system_prompt},
+                                   {"role": "user", "content": user_prompt}], **options,
+        )
+        if not resp.choices or resp.choices[0].finish_reason != "stop" or not resp.choices[0].message.content:
+            raise ValueError("模型响应未完整结束")
+        return resp.choices[0].message.content.strip()
+
     def complete_json(self, system_prompt: str, user_prompt: str, schema: type[BaseModel],
                       *, stage: str = "audit") -> BaseModel:
         model, effort = self.settings.route(stage)
         wait_for_request_slot(self.settings, stage)
+        if self.settings.chat_completions:
+            return schema.model_validate_json(self._chat(model, system_prompt, user_prompt, schema))
         resp = self.client.responses.parse(
             model=model, reasoning={"effort": effort}, store=False,
             instructions=system_prompt, input=user_prompt, text_format=schema,
@@ -93,6 +109,8 @@ class LLMClient:
 
     def complete_text(self, system_prompt: str, user_prompt: str) -> str:
         wait_for_request_slot(self.settings)
+        if self.settings.chat_completions:
+            return self._chat(self.model, system_prompt, user_prompt)
         resp = self.client.responses.create(
             model=self.model, reasoning={"effort": self.settings.audit_effort}, store=False,
             instructions=system_prompt, input=user_prompt,

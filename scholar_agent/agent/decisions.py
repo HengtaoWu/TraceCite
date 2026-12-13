@@ -319,6 +319,7 @@ def merge_papers(papers: list[PaperMetadata], *, by_title: bool = False) -> list
         current.cited_by_count = max(current.cited_by_count, paper.cited_by_count)
         current.is_influential = current.is_influential or paper.is_influential
         current.oa_pdf_url = current.oa_pdf_url or paper.oa_pdf_url
+        current.published_pdf_urls = list(dict.fromkeys([*current.published_pdf_urls, *paper.published_pdf_urls]))
         current.alternate_pdf_urls = list(dict.fromkeys(
             url for url in [*current.alternate_pdf_urls, paper.oa_pdf_url, *paper.alternate_pdf_urls]
             if url and url != current.oa_pdf_url
@@ -380,6 +381,8 @@ def target_clauses(ctx: CitationContext) -> list[str]:
 
 
 def verify_positive(ctx, intent, quote, rationale):
+    if intent in POSITIVE_INTENTS and (ctx.paragraph.lstrip().startswith("|") or not ctx.reference_entry):
+        return CitationIntent.BACKGROUND_MENTION, ctx.sentence, "缺少能独立归因的正文和参考文献依据。"
     if intent in POSITIVE_INTENTS and (
         ctx.sentence.count("(") > ctx.sentence.count(")") or re.search(r"\bet al\.?$", ctx.sentence)
     ):
@@ -465,6 +468,16 @@ def _describe_use(ctx, intent, text, target):
     return text.strip()
 
 
+def _training_data_use(ctx: CitationContext) -> bool:
+    for clause in target_clauses(ctx):
+        if re.search(r"\b(?:we|this (?:study|paper)|our (?:work|model))\s+(?:use|utilize|employ)s?\b",
+                     clause, re.I) and re.search(r"\b(?:datasets?|corpora|corpus)\b", clause, re.I) and re.search(
+            r"\b(?:to|for)\s+(?:pre[- ]?)?train(?:ing)?\b", clause, re.I
+        ) and not re.search(r"\b(?:never|not|except|excluding|without|neither)\b", clause, re.I):
+            return True
+    return False
+
+
 def read_citation_batch(batch, output, target=None):
     rows = CitationBatchOutput.model_validate(output).reviews
     if sorted(row.position for row in rows) != list(range(1, len(batch) + 1)):
@@ -473,7 +486,12 @@ def read_citation_batch(batch, output, target=None):
         ctx = batch[row.position - 1]
         intent = row.citation_intent
         rationale = row.rationale
-        if row.evaluated_entity == "citing_model_on_target_benchmark":
+        if intent in (CitationIntent.METHOD_ADOPTION, CitationIntent.METHOD_EXTENSION) and _training_data_use(ctx) and not re.search(
+            r"\b(?:algorithm|architecture|module|framework|method)\b", ctx.sentence, re.I
+        ):
+            intent = CitationIntent.DATA_RESOURCE_REUSE
+            rationale = "引用方将目标数据集用于训练模型。"
+        elif row.evaluated_entity == "citing_model_on_target_benchmark":
             intent = CitationIntent.DATA_RESOURCE_REUSE
             rationale = "引用方在目标评测集上报告模型成绩。"
         elif intent == CitationIntent.POSITIVE_EVALUATION and row.evaluated_entity != "target":
@@ -487,7 +505,7 @@ def read_citation_batch(batch, output, target=None):
             rationale = "作者并列引用多项工作，当前原文无法单独确认资源归属。"
         continuation = _contrast(ctx) if intent == CitationIntent.BASELINE_COMPARISON else ""
         exact = quote in ctx.sentence or (continuation and quote == ctx.sentence + continuation)
-        if not rationale.strip() or not quote or not exact or intent == CitationIntent.FULLTEXT_UNAVAILABLE:
+        if not re.search(r"[\u4e00-\u9fff]", rationale) or not quote or not exact or intent == CitationIntent.FULLTEXT_UNAVAILABLE:
             raise ValueError(f"第 {row.position} 处引文缺少可回查的短引或分类不适用")
         traces = []
         if (intent == CitationIntent.DATA_RESOURCE_REUSE
@@ -634,7 +652,7 @@ def classify_occurrence(chosen: CitationContext):
     lower_ctx = quote.lower() if clauses else ""
     resource = re.search(r"\b(?:datasets?|corpus|corpora|benchmarks?|codebase|metrics?)\b", lower_ctx)
     uses_resource = re.search(r"\b(?:we (?:use|utilize|test|evaluate)|tested on|evaluated on|leads? on)\b", lower_ctx)
-    if resource and uses_resource:
+    if (resource and uses_resource) or _training_data_use(chosen):
         intent = CitationIntent.DATA_RESOURCE_REUSE
     elif re.search(r"\bwe (?:extend|build upon|modify|adapt)\b", lower_ctx):
         intent = CitationIntent.METHOD_EXTENSION

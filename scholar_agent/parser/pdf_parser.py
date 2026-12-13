@@ -6,6 +6,7 @@ from functools import lru_cache
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 
 import httpx
 from pydantic import ValidationError
@@ -14,12 +15,14 @@ from docling.datamodel.base_models import ConversionStatus, InputFormat
 from docling.datamodel.pipeline_options import PdfPipelineOptions
 from docling.document_converter import DocumentConverter, PdfFormatOption
 
-from scholar_agent.clients.arxiv_client import _normalize_title
+from scholar_agent.clients.arxiv_client import _normalize_title, arxiv_identifier
+from scholar_agent.clients.crossref import _canonical_doi
 from scholar_agent.clients.cache import LocalCache
 from scholar_agent.models import CitationContext, PaperMetadata, ParsedDocument, ParsedSection
 
 
 _CONVERTER: DocumentConverter | None = None
+_CONVERTER_LOCK = Lock()
 _DOCLING_ARTIFACTS_PATH = Path(__file__).resolve().parents[2] / ".cache" / "docling-models"
 
 
@@ -196,16 +199,20 @@ def load_parsed(
     return document
 
 
+class IncompleteConversion(RuntimeError):
+    pass
+
+
 def parse_pdf_with_docling(pdf_path: Path, version_read: str, cache: LocalCache) -> ParsedDocument:
     sha256 = _file_sha256(pdf_path)
     cached = load_parsed(pdf_path, version_read, cache, sha256)
     if cached is not None:
         return cached
 
-    converter = _get_converter()
-    result = converter.convert(str(pdf_path))
+    with _CONVERTER_LOCK:
+        result = _get_converter().convert(str(pdf_path))
     if result.status != ConversionStatus.SUCCESS:
-        raise RuntimeError(f"Docling 未完整解析文献，返回状态 {result.status.value}")
+        raise IncompleteConversion(f"Docling 未完整解析文献，返回状态 {result.status.value}")
     if _file_sha256(pdf_path) != sha256:
         raise RuntimeError("解析期间 PDF 内容发生变化")
     markdown_text = result.document.export_to_markdown()
@@ -325,9 +332,15 @@ def _reference_entries(lines: list[str], target_paper: PaperMetadata) -> dict[st
     if not title:
         return {}
     entries = {}
+    doi = _canonical_doi(target_paper.doi)
+    preprint = arxiv_identifier(target_paper.arxiv_id, doi, target_paper.landing_url).partition("v")[0]
     for line in lines:
         match = _REFERENCE_NUMBER.match(line)
-        if title in _normalize_title(line) or (match and _matches_untitled_reference(line, target_paper)):
+        by_doi = doi and re.search(rf"(?<![\w.]){re.escape(doi)}(?=$|[\s,;)\]]|\.(?:\s|$))", line, re.I)
+        by_arxiv = preprint and re.search(
+            rf"arxiv(?:\s*:\s*|\.org/(?:abs|pdf)/|\.){re.escape(preprint)}(?:v\d+)?\b", line, re.I
+        )
+        if by_doi or by_arxiv or title in _normalize_title(line) or (match and _matches_untitled_reference(line, target_paper)):
             number = (match.group(1) or match.group(2)) if match else ""
             entries[number] = line
     return entries
@@ -365,6 +378,8 @@ def _table_excerpt(line: str, match: re.Match) -> str:
 def find_citation_contexts(parsed_doc: ParsedDocument, target_paper: PaperMetadata) -> list[CitationContext]:
     bibliography = _bibliography_lines(parsed_doc)
     references = _reference_entries(bibliography, target_paper)
+    if not references:
+        return []
     ref_numbers = [n for n in references if n]
     first_author_last = ""
     if target_paper.authors:
@@ -415,7 +430,8 @@ def find_citation_contexts(parsed_doc: ParsedDocument, target_paper: PaperMetada
             prev_para = sec.paragraphs[idx - 1] if idx > 0 else ""
             next_para = sec.paragraphs[idx + 1] if idx + 1 < len(sec.paragraphs) else ""
             is_table = para.startswith("|")
-            for sent in (para.splitlines() if is_table else _sentence_split(para)):
+            sentences = para.splitlines() if is_table else _sentence_split(para)
+            for pos, sent in enumerate(sentences):
                 if re.match(r"^\s*(?:\[\d+\s+)?https?://", sent):
                     continue
                 named = next((m for m in short_pattern.finditer(sent)
@@ -425,16 +441,27 @@ def find_citation_contexts(parsed_doc: ParsedDocument, target_paper: PaperMetada
                         continue
                     sent = _table_excerpt(sent, named)
                 matched_anchor, number = _numeric_anchor(sent, ref_numbers)
-                if named:
+                if named and not matched_anchor:
+                    if not is_table and re.match(r"\s*\[\s*\d+", sent[named.end():]):
+                        continue
                     matched_anchor = named.group()
-                if not matched_anchor and author_pattern and (references or (not bibliography and not short_pattern)):
+                if not matched_anchor and author_pattern:
                     match = author_pattern.search(sent)
                     if match:
                         matched_anchor = match.group()
                 if not matched_anchor and len(title) >= 12 and title.lower() in sent.lower():
-                    matched_anchor = title
+                    matched_anchor = sent[sent.lower().index(title.lower()):][:len(title)]
                 if not matched_anchor:
                     continue
+                if named and not is_table and pos + 1 < len(sentences):
+                    following = sentences[pos + 1]
+                    if (len(following) <= 350 and not _NUMERIC_CITATION.search(following)
+                            and not _YEAR.search(following) and re.match(
+                                r"^(?:we|our (?:study|work|experiments?))\s+(?:also\s+)?(?:use|adopt|follow|utilize|evaluate on|train on)"
+                                r"\s+(?:its|this|the (?:official|provided|original))\s+(?:data\s*set|partition|split|corpus|protocol)\b",
+                                following, re.I)):
+                        start = para.index(sent)
+                        sent = para[start:para.index(following, start + len(sent)) + len(following)]
                 needs_context = is_table or len(sent.split()) < 25 or bool(re.search(
                     r"\b(it|this|these|they|their|former|latter|following|however|but)\b|\[[\d, -]+\]|et al",
                     sent, re.I,

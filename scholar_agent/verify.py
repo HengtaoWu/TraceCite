@@ -21,7 +21,10 @@ def verified_document(row, cache: LocalCache) -> ParsedDocument:
     from scholar_agent.parser.pdf_parser import load_parsed, parser_signature
 
     key = row.evidence_id
-    pdf = cache.get_pdf_path(f"{row.citing_paper_id}:{row.citing_paper_url}")
+    if row.pdf_source:
+        require(row.pdf_source.sha256 == row.document_sha256 and row.pdf_source.version == row.version_read
+                and row.pdf_source.url == row.citing_paper_url, f"{key} 证据来源与所读文件不一致")
+    pdf = cache.source_path(row.pdf_source, row.citing_paper_id, row.citing_paper_url)
     if row.parser_signature:
         if row.parser_signature == parser_signature():
             doc = load_parsed(pdf, row.version_read, cache, row.document_sha256)

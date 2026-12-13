@@ -35,13 +35,22 @@ class LocalCache:
 
     def set_json(self, namespace: str, key: str, data: Any) -> Path:
         path = self.json_dir / f"{namespace}_{self._hash_key(key)}.json"
-        pending = path.with_suffix(f".{uuid4().hex}.pending")
-        pending.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        pending.replace(path)
+        self.write_atomic(path, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
         return path
+
+    @staticmethod
+    def write_atomic(path: Path, data: bytes) -> None:
+        pending = path.with_suffix(f".{uuid4().hex}.pending")
+        pending.write_bytes(data)
+        pending.replace(path)
 
     def get_pdf_path(self, key: str) -> Path:
         return self.pdf_dir / f"{self._hash_key(key)}.pdf"
+
+    def source_path(self, source, paper_id: str, url: str) -> Path:
+        if source:
+            return self.pdf_dir / f"{source.sha256}.pdf"
+        return self.get_pdf_path(f"{paper_id}:{url}")
 
     def get_parsed_path(self, key: str) -> Path:
         return self.parsed_dir / f"{self._hash_key(key)}.json"

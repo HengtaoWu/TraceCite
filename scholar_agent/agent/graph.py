@@ -1,7 +1,7 @@
 from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 
-from scholar_agent.clients.fulltext import acquire_fulltext_with_fallback
+from scholar_agent.clients.fulltext import FulltextSearch
 from scholar_agent.agent.credentials import annotate, eligible_authors, identity, reviewed_sources
 from scholar_agent.agent.decisions import (
     classify_citation_contexts,
@@ -29,7 +29,7 @@ from scholar_agent.models import (
     ScholarQuery,
     SearchSource,
 )
-from scholar_agent.parser.pdf_parser import find_citation_contexts, parse_pdf_with_docling
+from scholar_agent.storage.library import parsed_digest
 from scholar_agent.report.exporter import build_restrained_report
 from scholar_agent.clients.honors import verify_high_impact_scholar
 
@@ -159,13 +159,14 @@ def build_investigation_graph(settings: Settings, use_llm: bool = True):
                 ev_id = f"E{ev_idx:02d}"
                 ev_idx += 1
 
-                pdf_path, version_read, dl_traces = acquire_fulltext_with_fallback(
+                cov.candidate_citations_attempted += 1
+                search = FulltextSearch(
                     cp, cache, arxiv_client, timeout=settings.request_timeout,
                     use_arxiv=SearchSource.ARXIV in state["query"].sources, tavily_api_key=settings.tavily_api_key,
-                )
-                item_traces = list(dl_traces)
+                ).start()
+                item_traces = search.traces
 
-                if pdf_path is None:
+                if search.source is None:
                     cov.fulltext_unavailable += 1
                     global_traces.extend(item_traces)
                     records.append(
@@ -178,7 +179,7 @@ def build_investigation_graph(settings: Settings, use_llm: bool = True):
                             citing_paper_url=cp.landing_url,
                             citing_paper_year=cp.year,
                             citing_venue=cp.venue,
-                            version_read=version_read,
+                            version_read=search.version, check_status="UNAVAILABLE", citing_paper_id=cp.paper_id,
                             section_location="未获取全文",
                             verbatim_quote="",
                             citation_intent=CitationIntent.FULLTEXT_UNAVAILABLE,
@@ -191,18 +192,20 @@ def build_investigation_graph(settings: Settings, use_llm: bool = True):
                     continue
 
                 cov.fulltext_fetched += 1
-                parsed_doc = parse_pdf_with_docling(pdf_path, version_read, cache)
+                parsed_doc, contexts = search.locate(rep)
                 cp.code_urls = parsed_doc.code_urls
                 cp.hf_urls = parsed_doc.hf_urls
 
-                contexts = find_citation_contexts(parsed_doc, rep)
                 chosen, intent, quote, rationale, include_pos, ctx_traces = classify_citation_contexts(
                     rep, cp, contexts, llm
                 )
                 item_traces.extend(ctx_traces)
                 global_traces.extend(item_traces)
 
-                if include_pos:
+                if chosen is None:
+                    cov.anchor_missing += 1
+                    intent = None
+                elif include_pos:
                     cov.positive_included += 1
                 elif intent == CitationIntent.DATA_RESOURCE_REUSE:
                     cov.data_reuse_only += 1
@@ -211,6 +214,7 @@ def build_investigation_graph(settings: Settings, use_llm: bool = True):
                 else:
                     cov.filtered_background += 1
 
+                cov.valid_citations_completed += int(chosen is not None)
                 sec_loc = f"{chosen.section_title} (Para {chosen.paragraph_index + 1})" if chosen else "全文未匹配到显式锚点"
                 records.append(
                     EvidenceRecord(
@@ -219,10 +223,13 @@ def build_investigation_graph(settings: Settings, use_llm: bool = True):
                         valid_citation=chosen is not None,
                         target_paper_title=rep.title,
                         citing_paper_title=cp.title,
-                        citing_paper_url=cp.oa_pdf_url or cp.landing_url,
+                        citing_paper_url=search.url, pdf_source=search.source, citing_paper_id=cp.paper_id,
+                        check_status="VERIFIED" if chosen else "ANCHOR_MISSING", context=chosen,
+                        document_sha256=parsed_doc.source_sha256, parser_signature=parsed_doc.parser_signature,
+                        parsed_sha256=parsed_digest(parsed_doc), analysis_method=settings.route_label("audit") if llm else "rule",
                         citing_paper_year=cp.year,
                         citing_venue=cp.venue,
-                        version_read=version_read,
+                        version_read=search.version,
                         section_location=sec_loc,
                         verbatim_quote=quote,
                         citation_intent=intent,

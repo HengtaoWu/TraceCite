@@ -303,8 +303,17 @@ export function AuditReportView({ bundle, scope = false, allPapers = bundle.repr
                   {selectedEvidence.reference_entry && (
                     <details className="break-words">
                       <summary className="cursor-pointer">核对参考文献条目</summary>
+                      {selectedEvidence.citation_anchor && <p>正文标记 {selectedEvidence.citation_anchor}</p>}
                       <p>{selectedEvidence.reference_entry}</p>
                     </details>
+                  )}
+                  {selectedEvidence.pdf_source && (
+                    <div className="break-words text-xs">
+                      <p>PDF 核验依据为{selectedEvidence.pdf_source.identity}</p>
+                      {!!selectedEvidence.pdf_source.versions_without_citation.length && (
+                        <p>在 {selectedEvidence.pdf_source.versions_without_citation.join("、")} 未定位到该引用，证据取自 {selectedEvidence.version_read}。</p>
+                      )}
+                    </div>
                   )}
                   {selectedEvidence.document_sha256 && (
                     <details className="break-all">
@@ -544,6 +553,19 @@ export function AuditReportView({ bundle, scope = false, allPapers = bundle.repr
                               >
                                 “{f.verbatim_quote}”
                               </blockquote>
+                            )}
+                            {f.pdf_source && (
+                              <div className="break-words text-xs">
+                                <p>PDF 核验依据为{f.pdf_source.identity}</p>
+                                {f.citation_anchor && <p>正文标记 {f.citation_anchor}</p>}
+                                {!!f.pdf_source.versions_without_citation.length && (
+                                  <p>在 {f.pdf_source.versions_without_citation.join("、")} 未定位到该引用，证据取自 {f.version_read}。</p>
+                                )}
+                                <details className="break-all">
+                                  <summary className="cursor-pointer">所读 PDF 的 SHA-256</summary>
+                                  <code>{f.pdf_source.sha256}</code>
+                                </details>
+                              </div>
                             )}
                             {f.reference_entry && (
                               <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-muted)" }}>

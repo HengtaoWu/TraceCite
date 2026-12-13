@@ -1,7 +1,7 @@
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Literal
 import sys
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,15 +12,36 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    openai_api_key: str = Field(default="", validation_alias="OPENAI_PROJECT_KEY", repr=False)
-    openai_base_url: ClassVar[str] = "https://api.openai.com/v1"
-    openai_model: str = Field(default="gpt-6-sol", validation_alias="GPT_AUDIT_MODEL")
+    project_key: str = Field(default="", validation_alias="OPENAI_PROJECT_KEY", repr=False)
+    openai_api_key: str = Field(default="", repr=False)
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_model: str = ""
+    gpt_audit_model: str = "gpt-6-sol"
     verification_model: str = "gpt-6.3-astra"
     report_model: str = "gpt-6.3-astra"
     audit_effort: Literal["low", "medium", "high"] = "medium"
     credential_effort: Literal["low", "medium", "high"] = "low"
     verification_effort: Literal["low", "medium", "high", "xhigh"] = "high"
     report_effort: Literal["low", "medium", "high", "xhigh"] = "high"
+
+    @property
+    def chat_completions(self) -> bool:
+        return bool(self.openai_api_key and not self.project_key)
+
+    @model_validator(mode="after")
+    def configure_models(self):
+        if self.chat_completions:
+            if not self.openai_model or not self.openai_base_url:
+                raise ValueError("Chat Completions 需要配置 OPENAI_MODEL 和 OPENAI_BASE_URL")
+            if "verification_model" not in self.model_fields_set:
+                self.verification_model = self.openai_model
+            if "report_model" not in self.model_fields_set:
+                self.report_model = self.openai_model
+        else:
+            self.openai_api_key = self.project_key
+            self.openai_base_url = "https://api.openai.com/v1"
+            self.openai_model = self.gpt_audit_model
+        return self
 
     def route(self, stage: str) -> tuple[str, str]:
         return {

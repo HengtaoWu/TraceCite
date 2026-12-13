@@ -144,6 +144,13 @@ def build_restrained_report(result: InvestigationResult, llm: LLMClient | None, 
             f"{INTENT_LABELS.get(r.citation_intent, r.check_status)} | {r.section_location} | {r.version_read} |"
         )
 
+    switched = [r for r in result.evidence_records if r.valid_citation and r.pdf_source and r.pdf_source.versions_without_citation]
+    if switched:
+        lines.extend(["", "### 引用的版本差异", ""])
+        for r in switched:
+            missing = "、".join(r.pdf_source.versions_without_citation)
+            lines.append(f"- [{r.evidence_id}] 在 {missing} 未定位到该引用。证据取自 {r.version_read}，正文标记 {r.context.matched_anchor}。")
+
     credentials = [(r.evidence_id, c) for r in result.evidence_records if r.valid_citation for c in r.verified_scholars]
     if credentials:
         lines.extend(["", "### 引用论文署名作者的公开头衔",
@@ -210,6 +217,7 @@ def export_outputs(result: InvestigationResult, output_dir: Path) -> dict[str, P
         "citing_paper_title",
         "citing_paper_url",
         "version_read",
+        "pdf_identity", "versions_without_citation", "citation_anchor", "reference_entry",
         "high_impact_scholar",
         "verified_scholars",
         "scholar_verification_url",
@@ -236,6 +244,10 @@ def export_outputs(result: InvestigationResult, output_dir: Path) -> dict[str, P
                     "citing_paper_title": r.citing_paper_title,
                     "citing_paper_url": r.citing_paper_url,
                     "version_read": r.version_read,
+                    "pdf_identity": r.pdf_source.identity if r.pdf_source else "",
+                    "versions_without_citation": json.dumps(r.pdf_source.versions_without_citation if r.pdf_source else [], ensure_ascii=False),
+                    "citation_anchor": r.context.matched_anchor if r.context else "",
+                    "reference_entry": r.context.reference_entry if r.context else "",
                     "high_impact_scholar": r.high_impact_scholar,
                     "verified_scholars": json.dumps([entry.model_dump() for entry in r.verified_scholars], ensure_ascii=False),
                     "scholar_verification_url": r.scholar_verification_url,

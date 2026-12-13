@@ -133,6 +133,7 @@ class AuthorInfo(BaseModel):
 
 
 class PaperMetadata(BaseModel):
+    pdf_source: "PdfSource | None" = None
     paper_id: str
     first_page: str = ""
     last_page: str = ""
@@ -146,6 +147,7 @@ class PaperMetadata(BaseModel):
     cited_by_count: int = 0
     is_influential: bool = False
     oa_pdf_url: str = ""
+    published_pdf_urls: list[str] = Field(default_factory=list)
     alternate_pdf_urls: list[str] = Field(default_factory=list)
     landing_url: str = ""
     authors: list[AuthorInfo] = Field(default_factory=list)
@@ -155,6 +157,18 @@ class PaperMetadata(BaseModel):
     metadata_sources: list[str] = Field(default_factory=list)
     selection_score: float = 0.0
     selection_reason: str = ""
+
+
+class PdfSource(BaseModel):
+    url: str
+    version: str
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    checked_at: float
+    arxiv_id: str = ""
+    doi: str = ""
+    identity: str
+    metadata_key: str
+    versions_without_citation: list[str] = Field(default_factory=list)
 
 
 class ParsedSection(BaseModel):
@@ -205,6 +219,7 @@ class ScholarCredential(BaseModel):
 
 
 class EvidenceRecord(BaseModel):
+    pdf_source: PdfSource | None = None
     evidence_id: str
     citing_paper_id: str = ""
     check_status: Literal["VERIFIED", "UNAVAILABLE", "PARSE_FAILED", "ANCHOR_MISSING", "ANALYSIS_FAILED"] = "VERIFIED"

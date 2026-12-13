@@ -95,6 +95,14 @@ export interface CitingAuthor {
 }
 
 interface PaperSource {
+  pdf_source?: {
+    url: string;
+    version: string;
+    sha256: string;
+    identity: string;
+    versions_without_citation: string[];
+  };
+  citation_anchor?: string;
   citing_authors: CitingAuthor[];
   citing_paper_id: string;
   document_sha256: string;

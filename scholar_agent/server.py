@@ -445,7 +445,7 @@ async def investigate_stream(
         current_control.set(control)
         try:
             if use_llm and not offline and not settings.openai_api_key:
-                raise ValueError("模型审查需要在 .env 中配置 OPENAI_PROJECT_KEY。")
+                raise ValueError("模型审查需要在 .env 中配置 OPENAI_PROJECT_KEY 或 Chat Completions 模型参数。")
             result = await _run_agno_investigation_async(
                 query=query,
                 settings=settings,

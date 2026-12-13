@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 from agno.agent import Agent
 from agno.exceptions import AgnoError
+from agno.models.openai import OpenAILike
 from agno.models.openai.responses import OpenAIResponses
 from agno.skills import LocalSkills, Skills
 from agno.team import Team, TeamMode
@@ -58,11 +59,11 @@ from scholar_agent.models import (
     SearchSource,
     ScholarQuery,
 )
-from scholar_agent.clients.fulltext import acquire_fulltext_with_fallback
+from scholar_agent.clients.fulltext import FulltextSearch
 from scholar_agent.agent.llm import BudgetExhausted, completed_content, current_usage, reserve_request
 from scholar_agent.agent.run_control import checkpoint
 from scholar_agent.agent.attribution import audit_projects
-from scholar_agent.parser.pdf_parser import find_citation_contexts, parse_pdf_with_docling
+from scholar_agent.parser.pdf_parser import parse_pdf_with_docling
 from scholar_agent.prompts import CITATION_TOOLS
 from scholar_agent.report.exporter import build_restrained_report, export_outputs
 from scholar_agent.storage.sqlite_store import ScholarSQLiteStore, build_sqlite_agent_tools
@@ -78,10 +79,13 @@ class PrelaunchedAuditResult:
     audit_error: BaseException | None = None
 
 
-def _build_agno_model(settings: Settings, stage: str = "audit", *, offline: bool = False) -> OpenAIResponses:
+def _build_agno_model(settings: Settings, stage: str = "audit", *, offline: bool = False) -> OpenAIResponses | OpenAILike:
     if not settings.openai_api_key and not offline:
-        raise ValueError("未配置 OPENAI_PROJECT_KEY，无法初始化 Agno 智能体模型。")
+        raise ValueError("请配置 OPENAI_PROJECT_KEY 或 Chat Completions 模型参数。")
     model, effort = settings.route(stage)
+    if settings.chat_completions:
+        return OpenAILike(id=model, api_key=settings.openai_api_key, base_url=settings.openai_base_url,
+                          timeout=settings.request_timeout, max_retries=0)
     return OpenAIResponses(
         id=model,
         api_key=settings.openai_api_key or "not-configured",
@@ -311,6 +315,40 @@ def _citing_team_label(citing_paper: PaperMetadata) -> str:
             role = "通讯作者" if author.is_corresponding else "第一作者" if author.position == "first" else "署名作者"
             return f"{author.name}（{role}） · {affiliation}"
     return f"《{citing_paper.title}》作者团队 · 机构待核验"
+
+
+def _unavailable_record(
+    evidence_id: str, target: PaperMetadata, search: FulltextSearch, traces: list[DecisionTraceEntry],
+) -> EvidenceRecord:
+    citing = search.paper
+    stop = DecisionTraceEntry(
+        step="停机边界",
+        trigger="已启用的公开来源均未提供可读 PDF",
+        action="标记 FULLTEXT_UNAVAILABLE 并停止内容推断",
+        reason="遵守无原文不推断原则",
+        outcome="写入未覆盖记录",
+    )
+    attempts = "。".join(f"{t.action}（{t.outcome}）" for t in search.traces)
+    return EvidenceRecord(
+        evidence_id=evidence_id,
+        target_paper_id=target.paper_id,
+        valid_citation=False,
+        target_paper_title=target.title,
+        citing_paper_title=citing.title,
+        citing_paper_url=citing.landing_url or citing.oa_pdf_url or "N/A",
+        citing_paper_year=citing.year,
+        citing_venue=citing.venue,
+        citing_team=_citing_team_label(citing),
+        version_read="UNAVAILABLE",
+        section_location="N/A",
+        citing_paper_id=citing.paper_id, citing_authors=citing.authors, check_status="UNAVAILABLE",
+        verbatim_quote="",
+        citation_intent=CitationIntent.FULLTEXT_UNAVAILABLE,
+        include_in_positive_summary=False,
+        decision_trace=[*traces, *search.traces, stop],
+        rationale="本次未取得可读全文。" + attempts,
+        is_influential_s2=citing.is_influential,
+    )
 
 
 def _extract_json_block(text: str) -> dict[str, Any]:
@@ -876,10 +914,8 @@ async def _investigate(query, settings, use_llm, use_mcp, on_step, preloaded_age
                 record = hits.get(paper.paper_id)
                 if not record or not record.valid_citation:
                     continue
-                if not use_arxiv and record.version_read == "ARXIV_PREPRINT":
-                    continue
                 await checkpoint()
-                if await asyncio.to_thread(reusable, record, rep, paper, cache, model_tag):
+                if await asyncio.to_thread(reusable, record, rep, paper, cache, model_tag, use_arxiv):
                     reused[paper.paper_id] = record
             hits = reused
             sqlite_hits_by_rep[rep.paper_id] = hits
@@ -977,15 +1013,16 @@ async def _investigate(query, settings, use_llm, use_mcp, on_step, preloaded_age
         async def prefetch_fulltext(
             representative: PaperMetadata,
             citing: PaperMetadata,
-        ) -> tuple[Path | None, str, list[DecisionTraceEntry]]:
+        ) -> FulltextSearch:
             async with fulltext_semaphore:
                 await checkpoint()
-                return await asyncio.to_thread(
-                    acquire_fulltext_with_fallback, citing, cache, arxiv_client, settings.request_timeout,
+                search = FulltextSearch(
+                    citing, cache, arxiv_client, settings.request_timeout,
                     use_arxiv=use_arxiv, tavily_api_key=settings.tavily_api_key,
                 )
+                return await asyncio.to_thread(search.start)
 
-        prefetch_tasks: dict[tuple[str, str], asyncio.Task[tuple[Path | None, str, list[DecisionTraceEntry]]]] = {}
+        prefetch_tasks: dict[tuple[str, str], asyncio.Task[FulltextSearch]] = {}
         prefetch_limit = (query.model_budget if use_llm else 0) or dedup_total
         for representative in representative_papers:
             cached_records = sqlite_hits_by_rep.get(representative.paper_id, {})
@@ -1023,7 +1060,6 @@ async def _investigate(query, settings, use_llm, use_mcp, on_step, preloaded_age
         audit_pool = agents.get("pdf_auditors") or ([agents["pdf_audit"]] if use_llm else [])
         audit_locks = [asyncio.Lock() for _ in audit_pool]
         docling_semaphore = asyncio.Semaphore(1)
-        preparsed_contexts: dict[tuple[str, str], list[CitationContext]] = {}
         prelaunched_audits: dict[tuple[str, str], asyncio.Task[Any]] = {}
         prelaunched_results: dict[tuple[str, str], PrelaunchedAuditResult] = {}
         prelaunched_assignments: dict[tuple[str, str], tuple[int, str, str]] = {}
@@ -1049,23 +1085,17 @@ async def _investigate(query, settings, use_llm, use_mcp, on_step, preloaded_age
             representative: PaperMetadata,
             citing: PaperMetadata,
         ) -> PrelaunchedAuditResult:
-            pdf_path, version_read, _ = await download
-            if pdf_path is None:
+            search = await download
+            if search.source is None:
                 return PrelaunchedAuditResult()
             try:
                 async with docling_semaphore:
                     await checkpoint()
-                    parsed_doc = await asyncio.to_thread(
-                        parse_pdf_with_docling,
-                        pdf_path,
-                        version_read,
-                        cache,
-                    )
+                    parsed_doc, contexts = await asyncio.to_thread(search.locate, representative)
             except (OSError, RuntimeError, TimeoutError, ValueError) as error:
                 return PrelaunchedAuditResult(
                     parse_error=(str(error) or type(error).__name__).splitlines()[0][:300]
                 )
-            contexts = find_citation_contexts(parsed_doc, representative)
             if not contexts:
                 return PrelaunchedAuditResult(
                     parsed_document=parsed_doc,
@@ -1270,65 +1300,28 @@ async def _investigate(query, settings, use_llm, use_mcp, on_step, preloaded_age
 
                 prefetch_key = (rep.paper_id, citing.paper_id)
                 if prefetch_key in prefetch_tasks:
-                    pdf_path, version_read, prefetched_traces = await prefetch_tasks[prefetch_key]
+                    search = await prefetch_tasks[prefetch_key]
                 else:
-                    pdf_path, version_read, prefetched_traces = await prefetch_fulltext(rep, citing)
+                    search = await prefetch_fulltext(rep, citing)
                 await checkpoint()
-                item_traces.extend(prefetched_traces)
 
-                if pdf_path is None and use_mcp and use_arxiv:
+                if search.source is None and use_mcp and use_arxiv:
                     from scholar_agent.agent.mcp_review import find_preprint
 
                     if paper_search_mcp.session is None:
                         await stack.enter_async_context(paper_search_mcp)
                     new_id = await find_preprint(paper_search_mcp, citing, item_traces)
-                    if new_id and not any(f"/pdf/{new_id}" in t.action for t in item_traces):
-                        from scholar_agent.parser.pdf_parser import download_pdf
-
-                        url = f"https://arxiv.org/pdf/{new_id}"
-                        dest = cache.get_pdf_path(f"{citing.paper_id}:{url}")
+                    if new_id and not any(f"/pdf/{new_id}" in t.action for t in search.traces):
                         await checkpoint()
-                        ok, status = await asyncio.to_thread(download_pdf, url, dest, timeout=settings.request_timeout)
-                        item_traces.append(DecisionTraceEntry(step="全文获取", trigger=citing.title, action=url,
-                            reason="MCP 核对同题名预印本", outcome=status))
-                        if ok:
-                            pdf_path, version_read = dest, "ARXIV_PREPRINT"
-                            citing.oa_pdf_url, citing.arxiv_id = url, new_id
-                            prelaunched_audits.pop(prefetch_key, None)
-                            prelaunched_assignments.pop(prefetch_key, None)
-                if pdf_path is None:
+                        pending = prelaunched_audits.pop(prefetch_key, None)
+                        if pending is not None:
+                            await pending
+                        prelaunched_assignments.pop(prefetch_key, None)
+                        await asyncio.to_thread(search.start_preprint, new_id)
+                version_read = search.version
+                if search.source is None:
                     coverage.fulltext_unavailable += 1
-                    item_traces.append(
-                        DecisionTraceEntry(
-                            step="停机边界",
-                            trigger="已启用的公开来源均未提供可读 PDF",
-                            action="标记 FULLTEXT_UNAVAILABLE 并停止内容推断",
-                            reason="遵守无原文不推断原则",
-                            outcome="写入未覆盖记录",
-                        )
-                    )
-                    unavail_rec = EvidenceRecord(
-                        evidence_id=ev_id,
-                        target_paper_id=rep.paper_id,
-                        valid_citation=False,
-                        target_paper_title=rep.title,
-                        citing_paper_title=citing.title,
-                        citing_paper_url=citing.landing_url or citing.oa_pdf_url or "N/A",
-                        citing_paper_year=citing.year,
-                        citing_venue=citing.venue,
-                        citing_team=_citing_team_label(citing),
-                        version_read="UNAVAILABLE",
-                        section_location="N/A",
-                        citing_paper_id=citing.paper_id, citing_authors=citing.authors, check_status="UNAVAILABLE",
-                        verbatim_quote="",
-                        citation_intent=CitationIntent.FULLTEXT_UNAVAILABLE,
-                        include_in_positive_summary=False,
-                        decision_trace=item_traces,
-                        rationale="本次未取得可读全文。" + "。".join(
-                            f"{t.action}（{t.outcome}）" for t in prefetched_traces
-                        ),
-                        is_influential_s2=citing.is_influential,
-                    )
+                    unavail_rec = _unavailable_record(ev_id, rep, search, item_traces)
                     evidence_records.append(unavail_rec)
                     sqlite_store.save_evidence(rep.paper_id, citing.paper_id, model_tag, unavail_rec)
                     _emit_step(
@@ -1401,17 +1394,13 @@ async def _investigate(query, settings, use_llm, use_mcp, on_step, preloaded_age
                         parsed_doc = pipeline_result.parsed_document
                         if parsed_doc is None:
                             raise RuntimeError("Docling 未返回结构化文档。")
-                        preparsed_contexts[prefetch_key] = pipeline_result.contexts
+                        contexts = pipeline_result.contexts
                     else:
                         async with docling_semaphore:
                             await checkpoint()
-                            parsed_doc = await asyncio.to_thread(
-                                parse_pdf_with_docling,
-                                pdf_path,
-                                version_read,
-                                cache,
-                            )
+                            parsed_doc, contexts = await asyncio.to_thread(search.locate, rep)
                 except (OSError, RuntimeError, TimeoutError, ValueError) as error:
+                    item_traces.extend(search.traces)
                     coverage.parse_failed += 1
                     error_message = (str(error) or type(error).__name__).splitlines()[0][:300]
                     item_traces.append(
@@ -1429,11 +1418,11 @@ async def _investigate(query, settings, use_llm, use_mcp, on_step, preloaded_age
                         valid_citation=False,
                         target_paper_title=rep.title,
                         citing_paper_title=citing.title,
-                        citing_paper_url=citing.oa_pdf_url or citing.landing_url or "N/A",
+                        citing_paper_url=search.url, pdf_source=search.source,
                         citing_paper_year=citing.year,
                         citing_venue=citing.venue,
                         citing_team=_citing_team_label(citing),
-                        version_read=version_read,
+                        version_read=search.version,
                         section_location="全文解析失败",
                         citing_paper_id=citing.paper_id, citing_authors=citing.authors, check_status="PARSE_FAILED",
                         verbatim_quote="", citation_intent=None,
@@ -1471,9 +1460,8 @@ async def _investigate(query, settings, use_llm, use_mcp, on_step, preloaded_age
                     step_idx += 1
                     continue
                 coverage.fulltext_fetched += 1
-                contexts = preparsed_contexts.get(prefetch_key)
-                if contexts is None:
-                    contexts = find_citation_contexts(parsed_doc, rep)
+                item_traces.extend(search.traces)
+                version_read = search.version
 
                 if not contexts:
                     if use_mcp:
@@ -1481,7 +1469,7 @@ async def _investigate(query, settings, use_llm, use_mcp, on_step, preloaded_age
 
                         if docling_mcp.session is None:
                             await stack.enter_async_context(docling_mcp)
-                        await inspect_anchors(docling_mcp, pdf_path, rep, item_traces)
+                        await inspect_anchors(docling_mcp, search.path, rep, item_traces)
                     coverage.anchor_missing += 1
                     bg_rec = EvidenceRecord(
                         evidence_id=ev_id,
@@ -1489,7 +1477,7 @@ async def _investigate(query, settings, use_llm, use_mcp, on_step, preloaded_age
                         valid_citation=False,
                         target_paper_title=rep.title,
                         citing_paper_title=citing.title,
-                        citing_paper_url=citing.oa_pdf_url or citing.landing_url or "N/A",
+                        citing_paper_url=search.url, pdf_source=search.source,
                         citing_paper_year=citing.year,
                         citing_venue=citing.venue,
                         citing_team=_citing_team_label(citing),
@@ -1652,7 +1640,7 @@ async def _investigate(query, settings, use_llm, use_mcp, on_step, preloaded_age
                         incomplete = EvidenceRecord(
                             evidence_id=ev_id, target_paper_id=rep.paper_id, target_paper_title=rep.title,
                             citing_paper_id=citing.paper_id, citing_paper_title=citing.title, citing_authors=citing.authors,
-                            citing_paper_url=citing.oa_pdf_url or citing.landing_url,
+                            citing_paper_url=search.url, pdf_source=search.source,
                             citing_paper_year=citing.year, version_read=version_read, context=primary_ctx,
                             section_location=primary_ctx.section_title, verbatim_quote=primary_ctx.sentence,
                             document_sha256=parsed_doc.source_sha256, parser_signature=parsed_doc.parser_signature,
@@ -1712,7 +1700,7 @@ async def _investigate(query, settings, use_llm, use_mcp, on_step, preloaded_age
                     valid_citation=True,
                     target_paper_title=rep.title,
                     citing_paper_title=citing.title,
-                    citing_paper_url=citing.oa_pdf_url or citing.landing_url or "N/A",
+                    citing_paper_url=search.url, pdf_source=search.source,
                     citing_paper_year=citing.year,
                     citing_venue=citing.venue,
                     citing_team=_citing_team_label(citing),
@@ -1793,11 +1781,12 @@ async def _investigate(query, settings, use_llm, use_mcp, on_step, preloaded_age
             documents = {}
             if query.ecosystem_scope != "positive":
                 downloads = await asyncio.gather(*(prefetch_fulltext(rep, rep) for rep in representative_papers))
-                for rep, (path, version, traces) in zip(representative_papers, downloads, strict=True):
-                    eco_traces.extend(traces)
-                    if path:
+                for rep, search in zip(representative_papers, downloads, strict=True):
+                    eco_traces.extend(search.traces)
+                    if search.path:
                         await checkpoint()
-                        document = await asyncio.to_thread(parse_pdf_with_docling, path, version, cache)
+                        rep.pdf_source = search.source
+                        document = await asyncio.to_thread(parse_pdf_with_docling, search.path, search.version, cache)
                         documents[rep.paper_id] = document
                         rep.code_urls, rep.hf_urls = document.code_urls, document.hf_urls
             client = EcosystemClient(cache, github_token=settings.github_token, hf_token=settings.hf_token)

@@ -86,7 +86,7 @@ def paper_projects(paper, cache, traces):
     key = paper.evidence_id if is_record else paper.paper_id
     pdf_id = paper.citing_paper_id if is_record else paper.paper_id
     pdf_url = paper.citing_paper_url if is_record else paper.oa_pdf_url
-    path = cache.get_pdf_path(f"{pdf_id}:{pdf_url}")
+    path = cache.source_path(paper.pdf_source, pdf_id, pdf_url)
     links = {link for raw in [*paper.code_urls, *paper.hf_urls] if (link := project_url(raw))}
     if path.is_file():
         try:

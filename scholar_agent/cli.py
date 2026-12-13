@@ -153,7 +153,7 @@ def run(
     ecosystem_search_limit: int = typer.Option(12, min=0, max=30, help="每篇代表作每类资源的平台补查数量"),
     model_budget: int | None = typer.Option(None, min=0, max=500, help="单次调研模型请求总上限，0 仅遵守速率限制"),
     followup_limit: int | None = typer.Option(None, min=0, max=30, help="全部代表作共享的追加核查篇数上限"),
-    use_llm: bool = typer.Option(True, help="是否启用 Agno 智能体推理（需配置 OPENAI_PROJECT_KEY）"),
+    use_llm: bool = typer.Option(True, help="是否启用 Agno 智能体推理（需配置模型密钥）"),
     use_mcp: bool = typer.Option(False, help="是否挂载 paper-search-mcp 与 docling-mcp 服务"),
     query_from: Path | None = typer.Option(None, exists=True, dir_okay=False, help="复用 investigation_result.json 中的全部查询条件"),
     offline: bool = typer.Option(False, help="只使用本地资料库，重新校验 PDF 和引文，不发送外部请求"),

@@ -27,7 +27,7 @@ class ScholarSQLiteStore:
             yield db
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with self.connect() as conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS scholars (
@@ -141,7 +141,7 @@ class ScholarSQLiteStore:
 
     def save_scholars(self, authors: list[AuthorCandidate]) -> None:
         now = datetime.now().isoformat(timespec="seconds")
-        with self._connect() as conn:
+        with self.connect() as conn:
             for auth in authors:
                 conn.execute(
                     """
@@ -165,7 +165,7 @@ class ScholarSQLiteStore:
 
     def save_representative_papers(self, author_id: str, papers: list[PaperMetadata]) -> None:
         now = datetime.now().isoformat(timespec="seconds")
-        with self._connect() as conn:
+        with self.connect() as conn:
             for paper in papers:
                 conn.execute(
                     """
@@ -198,7 +198,7 @@ class ScholarSQLiteStore:
             return {}
         keys = [self.make_cache_key(target_paper_id, cid, model_tag) for cid in citing_paper_ids]
         placeholders = ",".join("?" for _ in keys)
-        with self._connect() as conn:
+        with self.connect() as conn:
             rows = conn.execute(
                 f"SELECT citing_paper_id, record_json FROM citation_evidence WHERE cache_key IN ({placeholders})",
                 keys,
@@ -217,7 +217,7 @@ class ScholarSQLiteStore:
     ) -> None:
         now = datetime.now().isoformat(timespec="seconds")
         cache_key = self.make_cache_key(target_paper_id, citing_paper_id, model_tag)
-        with self._connect() as conn:
+        with self.connect() as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO citation_evidence (
@@ -241,7 +241,7 @@ class ScholarSQLiteStore:
             )
 
     def save_decision_traces(self, run_id: str, traces: list[DecisionTraceEntry]) -> None:
-        with self._connect() as conn:
+        with self.connect() as conn:
             for tr in traces:
                 conn.execute(
                     """
@@ -253,7 +253,7 @@ class ScholarSQLiteStore:
 
     def start_run(self, run_id: str, scholar_name: str, query: dict[str, Any]) -> None:
         now = datetime.now().isoformat(timespec="seconds")
-        with self._connect() as conn:
+        with self.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO investigation_runs (
@@ -266,7 +266,7 @@ class ScholarSQLiteStore:
 
     def save_workflow_event(self, run_id: str, event: dict[str, Any]) -> None:
         now = datetime.now().isoformat(timespec="seconds")
-        with self._connect() as conn:
+        with self.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO workflow_events (run_id, step_index, event_json, created_at)
@@ -288,7 +288,7 @@ class ScholarSQLiteStore:
         error_trace: str = "",
     ) -> None:
         now = datetime.now().isoformat(timespec="seconds")
-        with self._connect() as conn:
+        with self.connect() as conn:
             conn.execute(
                 """
                 UPDATE investigation_runs
@@ -299,7 +299,7 @@ class ScholarSQLiteStore:
             )
 
     def get_stats(self) -> dict[str, Any]:
-        with self._connect() as conn:
+        with self.connect() as conn:
             scholars_cnt = conn.execute("SELECT COUNT(*) FROM scholars").fetchone()[0]
             reps_cnt = conn.execute("SELECT COUNT(*) FROM representative_papers").fetchone()[0]
             ev_cnt = conn.execute("SELECT COUNT(*) FROM citation_evidence").fetchone()[0]

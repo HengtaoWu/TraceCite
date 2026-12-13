@@ -18,6 +18,7 @@ export function evidenceCsv(bundle: InvestigationBundle): string {
     "decision_trace",
     "check_status",
     "citing_paper_id", "document_sha256", "analysis_method", "citing_authors", "reference_entry",
+    "citation_anchor", "pdf_identity", "versions_without_citation",
   ];
 
   const rows: string[][] = [];
@@ -38,6 +39,7 @@ export function evidenceCsv(bundle: InvestigationBundle): string {
       JSON.stringify(item.decision_trace),
       "VERIFIED",
       item.citing_paper_id, item.document_sha256, item.analysis_method, JSON.stringify(item.citing_authors), item.reference_entry,
+      item.citation_anchor ?? "", item.pdf_source?.identity ?? "", JSON.stringify(item.pdf_source?.versions_without_citation ?? []),
     ]);
   }
   for (const f of bundle.filteredItems) {
@@ -57,6 +59,7 @@ export function evidenceCsv(bundle: InvestigationBundle): string {
       JSON.stringify(f.decision_trace),
       f.check_status,
       f.citing_paper_id, f.document_sha256, f.analysis_method, JSON.stringify(f.citing_authors), f.reference_entry,
+      f.citation_anchor ?? "", f.pdf_source?.identity ?? "", JSON.stringify(f.pdf_source?.versions_without_citation ?? []),
     ]);
   }
 
@@ -108,6 +111,8 @@ export function adaptBackendInvestigationJson(raw: any): InvestigationBundle {
     .filter(Boolean).map(normalized);
   for (const r of records) {
     const source = {
+      pdf_source: r.pdf_source,
+      citation_anchor: r.context?.matched_anchor || r.citation_anchor || "",
       citing_paper_id: r.citing_paper_id || "",
       document_sha256: r.document_sha256 || "",
       analysis_method: r.analysis_method || "",

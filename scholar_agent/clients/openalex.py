@@ -99,6 +99,11 @@ def _normalize_work(work: dict) -> PaperMetadata:
         venue=source.get("display_name") or "",
         cited_by_count=int(work.get("cited_by_count") or 0),
         oa_pdf_url=oa_pdf_url,
+        published_pdf_urls=list(dict.fromkeys(
+            loc["pdf_url"] for loc in [primary_loc, best_oa, *locations]
+            if loc.get("pdf_url") and loc.get("version") == "publishedVersion"
+            and not arxiv_identifier(loc["pdf_url"])
+        )),
         alternate_pdf_urls=list(dict.fromkeys(
             loc["pdf_url"] for loc in [primary_loc, *locations]
             if loc.get("pdf_url") and loc["pdf_url"] != oa_pdf_url
