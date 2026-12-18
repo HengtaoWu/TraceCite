@@ -35,19 +35,29 @@
 
 ## 🛠️ 快速开始
 
-需要 Python 3.11+、[uv](https://docs.astral.sh/uv/)、Node.js 18+，以及用于 A4 PDF 打印的 Microsoft Edge / Chrome / Chromium。
+需要 Git、Python 3.11+、[uv](https://docs.astral.sh/uv/)、Node.js 18+，以及用于 A4 PDF 打印的 Microsoft Edge / Chrome / Chromium。
 
 ```bash
-# 1. 安装依赖、下载解析模型并构建前端
+# 1. 克隆仓库并进入项目目录
+git clone https://github.com/HengtaoWu/TraceCite.git
+cd TraceCite
+
+# 2. 创建配置文件、安装依赖、下载解析模型并构建前端
 cp .env.example .env
 uv sync --locked
 uv run docling-tools models download --output-dir .cache/docling-models layout tableformer
-cd frontend && npm ci && npm run build && cd ..
+npm --prefix frontend ci
+npm --prefix frontend run build
 
-# 2. 启动交互工作台（访问 http://127.0.0.1:8000）
+# 3. 启动本地服务并打开 http://127.0.0.1:8000
 uv run scholar-agent serve --open-browser
+```
 
-# 3. 或命令行单次调研与报告导出
+使用模型审查前，在项目根目录的 `.env` 中配置 `OPENAI_PROJECT_KEY` 或兼容 Chat Completions 的服务参数。修改配置后重启本地服务。
+
+也可以在项目根目录通过命令行运行单次调研并导出报告。
+
+```bash
 uv run scholar-agent run --name "Kai Yu" --affiliation "Shanghai Jiao Tong University" --max-reps 3 --max-cites 12
 ```
 

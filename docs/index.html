@@ -71,7 +71,7 @@
     }
     .topbar-inner {
       display: grid;
-      grid-template-columns: 1fr auto 1fr;
+      grid-template-columns: 1fr minmax(0, 440px) 1fr;
       align-items: center;
       gap: 16px;
       height: 56px;
@@ -99,7 +99,7 @@
     }
     .topbar-search {
       justify-self: center;
-      width: min(440px, 52vw);
+      width: 100%;
       min-width: 0;
       display: flex;
       align-items: center;
@@ -132,7 +132,9 @@
       border: 1px solid var(--line-strong);
       box-shadow: var(--shadow-raised);
       pointer-events: none;
-      will-change: transform, width, height, padding;
+      top: 0;
+      left: 0;
+      will-change: transform;
     }
     .flight-pill.active { display: flex; }
     .flight-pill-text {
@@ -144,6 +146,8 @@
       color: var(--ink);
     }
     .flight-pill-btn {
+      overflow: hidden;
+      position: relative;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -154,18 +158,70 @@
       white-space: nowrap;
       flex: none;
     }
-    .topbar-search-dot {
-      width: 22px;
-      height: 22px;
-      border-radius: 999px;
-      background: var(--ink);
-      color: #fff;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 11px;
+    .flight-label { position: absolute; left: 18px; }
+    .flight-arrow { display: flex; position: absolute; transform: translateX(50%); }
+    .demo-actions {
+      --control-motion: 280ms cubic-bezier(.2, 0, 0, 1);
+      --control-fade: 160ms;
+      position: relative;
       flex: none;
+      width: 24px;
+      height: 24px;
+      transition: width var(--control-motion);
     }
+    .running-demo .demo-actions {
+      --control-motion: 480ms cubic-bezier(.32, 0, .18, 1);
+      --control-fade: 300ms;
+      width: 56px;
+    }
+    .demo-controls, .demo-replay {
+      position: absolute;
+      inset: 0 0 0 auto;
+      display: flex;
+      gap: 8px;
+    }
+    .demo-replay {
+      display: grid;
+      place-items: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      color: white;
+      background: var(--ink);
+      transition: opacity 150ms ease-out, transform 220ms ease-out;
+    }
+    .running-demo .demo-replay {
+      opacity: 0;
+      transform: scale(.82);
+      transition-duration: 260ms, 340ms;
+    }
+    .demo-controls[inert], .demo-replay[inert] { pointer-events: none; }
+    .demo-controls button {
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: #e9f3ff;
+      color: #0285ff;
+      opacity: 0;
+      transform: scale(.82);
+      transition: transform var(--control-motion), opacity var(--control-fade) ease-out;
+    }
+    .demo-controls button:first-child { transform: translateX(32px) scale(.82); }
+    .running-demo .demo-controls button { transform: none; opacity: 1; }
+    .demo-controls button:last-child { background: #ef4444; color: white; }
+    .demo-controls button:last-child::before {
+      content: "";
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      background: currentColor;
+    }
+    body.demo-paused #scroll-stage * { animation-play-state: paused; }
+    .demo-paused #live-stage-label::before { content: "已暂停 · "; }
+    .demo-paused .pause-icon, body:not(.demo-paused) .play-icon { display: none; }
     .nav-actions {
       justify-self: end;
       display: flex;
@@ -261,6 +317,7 @@
       text-overflow: ellipsis;
     }
     .hero-submit-btn {
+      flex: none;
       display: inline-flex;
       align-items: center;
       gap: 6px;
@@ -427,21 +484,21 @@
     }
     .topo-svg { display: block; width: 100%; min-width: 720px; height: auto; }
     .edge-base { fill: none; stroke: var(--line-strong); stroke-width: 2; transition: stroke 260ms ease; }
-    .edge-base.active { stroke: var(--accent); stroke-width: 2.2; }
-    .edge-base.done { stroke: var(--success); stroke-width: 2; }
+    .edge-base.active { stroke: color-mix(in srgb, var(--accent) 24%, var(--page)); }
+    .edge-base.done { stroke: color-mix(in srgb, var(--success) 28%, var(--page)); }
     .edge-packet {
-      fill: none;
-      stroke: var(--accent);
-      stroke-width: 4;
-      stroke-linecap: round;
-      stroke-dasharray: 28 240;
+      fill: var(--accent);
+      stroke: var(--surface);
+      stroke-width: 1;
+      offset-rotate: 0deg;
+      pointer-events: none;
       opacity: 0;
     }
-    .edge-packet.flowing { opacity: 1; animation: packet-flow 1.25s linear infinite; }
-    .edge-packet.done-flow { stroke: var(--success); opacity: 0.72; animation: packet-flow 2s linear infinite; }
+    .edge-base.active + .edge-packet { animation: packet-flow 1.45s linear infinite; }
     @keyframes packet-flow {
-      from { stroke-dashoffset: 268; }
-      to { stroke-dashoffset: 0; }
+      from { offset-distance: 0%; opacity: 0; }
+      10%, 90% { opacity: 1; }
+      to { offset-distance: 100%; opacity: 0; }
     }
 
     .node-group { cursor: pointer; }
@@ -675,11 +732,33 @@
 
     footer { border-top: 1px solid var(--line); padding: 26px 0 36px; color: var(--ink-2); font-size: 13px; }
     .footer-simple { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
-    .footer-links { display: flex; flex-wrap: wrap; gap: 18px; }
+    .footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+    .footer-links a { white-space: nowrap; }
+    .footer-links .repository { border-left: 1px solid var(--line-strong); padding-left: 18px; }
     .footer-links a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 
     @media (max-width: 1060px) {
+      .topbar-inner { grid-template-columns: auto minmax(0, 1fr) auto; }
+      .topbar-search { max-width: 440px; }
       .nav-links { display: none; }
+    }
+    @media (max-width: 740px) {
+      .brand-tag, .nav-actions .github-link { display: none; }
+      .topbar-inner { gap: 8px; }
+      .nav-actions .btn { padding: 6px 9px; }
+    }
+    @media (max-width: 550px) {
+      .topbar .brand span { display: none; }
+      footer .brand { flex-wrap: wrap; white-space: normal; }
+      .footer-links { column-gap: 10px; }
+      .footer-links .repository { padding-left: 10px; }
+      .nav-actions { gap: 4px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .edge-base.active + .edge-packet, .node-group.active .node-pulse { animation: none; }
+      .hero-search-pill, .topbar-search { transition: opacity 150ms ease-out; }
+      .demo-actions, .demo-replay, .demo-controls button { transition: none; }
     }
     @media (max-width: 900px) {
       .model-strip, .grid-4, .subagent-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -695,12 +774,26 @@
         <span>TraceCite</span>
         <span class="brand-tag">引迹</span>
       </a>
-      <div class="topbar-search" id="topbar-search">
+      <div class="topbar-search" id="topbar-search" inert>
         <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" id="topbar-query">俞凯 (Kai Yu) · Shanghai Jiao Tong University</span>
-        <span class="topbar-search-dot" aria-hidden="true">→</span>
+        <div class="demo-actions">
+        <a class="demo-replay" href="#scroll-stage" aria-label="启动调研演示" title="启动调研演示">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+        </a>
+        <div class="demo-controls" inert>
+          <button type="button" aria-label="暂停调研演示" title="暂停调研演示">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
+              <g class="pause-icon"><rect x="2.5" y="1.5" width="3.5" height="11" rx="1"/><rect x="8" y="1.5" width="3.5" height="11" rx="1"/></g>
+              <path class="play-icon" d="M3 1.5L12 7 3 12.5Z"/>
+            </svg>
+          </button>
+          <button type="button" aria-label="中断调研演示" title="中断调研演示"></button>
+        </div>
+        </div>
       </div>
       <div class="nav-actions">
-        <a class="btn btn-ghost" href="https://github.com/HengtaoWu/TraceCite" target="_blank" rel="noreferrer">GitHub</a>
+        <a class="btn btn-ghost github-link" href="https://github.com/HengtaoWu/TraceCite" target="_blank" rel="noreferrer">GitHub</a>
+        <a class="btn btn-ghost" href="./TraceCite.pdf" target="_blank" rel="noopener" aria-label="课程报告（PDF，新窗口打开）">课程报告</a>
         <a class="btn btn-primary" href="#quickstart">本地运行</a>
       </div>
     </div>
@@ -708,7 +801,7 @@
 
   <div class="flight-pill" id="flight-pill" aria-hidden="true">
     <span class="flight-pill-text" id="flight-text">俞凯 (Kai Yu) · Shanghai Jiao Tong University</span>
-    <span class="flight-pill-btn" id="flight-btn">启动调研 →</span>
+    <span class="flight-pill-btn" id="flight-btn"><span class="flight-label">启动调研</span><span class="flight-arrow"></span></span>
   </div>
 
   <main>
@@ -724,7 +817,7 @@
         </p>
         <div class="hero-search-pill" id="hero-search">
           <span class="hero-search-text" id="hero-search-text">俞凯 (Kai Yu) · Shanghai Jiao Tong University</span>
-          <a href="#scroll-stage" class="hero-submit-btn" id="hero-submit-btn">启动调研 →</a>
+          <a href="#scroll-stage" class="hero-submit-btn" id="hero-submit-btn">启动调研<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
         </div>
       </div>
       <div class="scroll-cue">向下滚动查看智能体工作过程 ↓</div>
@@ -755,31 +848,22 @@
               <div class="topo-canvas">
                 <svg class="topo-svg" viewBox="0 0 880 265" aria-label="多智能体拓扑流图">
                   <path id="edge-1-2" class="edge-base" d="M 102 132 L 228 132" />
-                  <path id="pkt-1-2" class="edge-packet" d="M 102 132 L 228 132" />
 
                   <path id="edge-2-3" class="edge-base" d="M 272 132 L 398 132" />
-                  <path id="pkt-2-3" class="edge-packet" d="M 272 132 L 398 132" />
 
-                  <path id="edge-3-4a" class="edge-base" d="M 442 132 C 500 132, 515 48, 578 48" />
-                  <path id="pkt-3-4a" class="edge-packet" d="M 442 132 C 500 132, 515 48, 578 48" />
+                  <path id="edge-3-4a" class="edge-base" d="M 440 122 C 490 100, 510 48, 578 48" />
 
                   <path id="edge-3-4b" class="edge-base" d="M 442 132 L 578 132" />
-                  <path id="pkt-3-4b" class="edge-packet" d="M 442 132 L 578 132" />
 
-                  <path id="edge-3-4c" class="edge-base" d="M 442 132 C 500 132, 515 216, 578 216" />
-                  <path id="pkt-3-4c" class="edge-packet" d="M 442 132 C 500 132, 515 216, 578 216" />
+                  <path id="edge-3-4c" class="edge-base" d="M 440 142 C 490 164, 510 216, 578 216" />
 
-                  <path id="edge-4a-4b" class="edge-base" d="M 622 48 C 668 58, 682 70, 682 90 S 668 122, 622 132" />
-                  <path id="pkt-4a-4b" class="edge-packet" d="M 622 48 C 668 58, 682 70, 682 90 S 668 122, 622 132" />
+                  <path id="edge-4a-4b" class="edge-base" d="M 619 59 C 687 70, 687 110, 619 121" />
 
-                  <path id="edge-4a-5" class="edge-base" d="M 622 48 C 685 48, 700 132, 768 132" />
-                  <path id="pkt-4a-5" class="edge-packet" d="M 622 48 C 685 48, 700 132, 768 132" />
+                  <path id="edge-4a-5" class="edge-base" d="M 622 48 C 700 48, 716 100, 770 122" />
 
                   <path id="edge-4b-5" class="edge-base" d="M 622 132 L 768 132" />
-                  <path id="pkt-4b-5" class="edge-packet" d="M 622 132 L 768 132" />
 
-                  <path id="edge-4c-5" class="edge-base" d="M 622 216 C 685 216, 700 132, 768 132" />
-                  <path id="pkt-4c-5" class="edge-packet" d="M 622 216 C 685 216, 700 132, 768 132" />
+                  <path id="edge-4c-5" class="edge-base" d="M 622 216 C 700 216, 716 164, 770 142" />
 
                   <g class="node-group" id="node-1" data-step="0" transform="translate(80, 132)">
                     <circle class="node-pulse" cx="0" cy="0" r="22" />
@@ -1070,7 +1154,7 @@
         <div class="sec-head">
           <div class="sec-kicker">04 · QUICK START</div>
           <h2>三步启动 TraceCite 本地服务</h2>
-          <p>支持 macOS 与 Windows，启动阶段自动预初始化 SQLite 证据库、双 MCP 服务与多智能体团队。</p>
+          <p>请先安装 Git、Python 3.11+、uv 和 Node.js 18+。使用模型审查前，请在项目根目录的 <code>.env</code> 中配置 <code>OPENAI_PROJECT_KEY</code>，修改配置后重启服务。</p>
         </div>
         <div class="mac-term">
           <div class="mac-term-bar">
@@ -1078,17 +1162,19 @@
             <span class="mac-term-title">zsh — scholar-agent</span>
             <button type="button" class="mac-term-copy" id="copy-cmd">复制命令</button>
           </div>
-          <pre class="cmd" id="cmd-text"><span class="c"># 1. 安装依赖、下载解析模型并构建前端</span>
+          <pre class="cmd" id="cmd-text"><span class="c"># 1. 克隆仓库并进入项目目录</span>
+<span class="k">git</span> clone https://github.com/HengtaoWu/TraceCite.git
+<span class="k">cd</span> TraceCite
+
+<span class="c"># 2. 创建配置文件、安装依赖、下载解析模型并构建前端</span>
 <span class="k">cp</span> .env.example .env
 <span class="k">uv</span> sync --locked
 <span class="k">uv</span> run docling-tools models download --output-dir .cache/docling-models layout tableformer
-<span class="k">cd</span> frontend &amp;&amp; npm ci &amp;&amp; npm run build &amp;&amp; <span class="k">cd</span> ..
+<span class="k">npm</span> --prefix frontend ci
+<span class="k">npm</span> --prefix frontend run build
 
-<span class="c"># 2. 启动交互工作台（访问 http://127.0.0.1:8000）</span>
-<span class="k">uv</span> run scholar-agent serve --open-browser
-
-<span class="c"># 3. 或命令行单次调研与报告导出</span>
-<span class="k">uv</span> run scholar-agent run --name "Kai Yu" --affiliation "Shanghai Jiao Tong University" --max-reps 3 --max-cites 12</pre>
+<span class="c"># 3. 启动本地服务并打开 http://127.0.0.1:8000</span>
+<span class="k">uv</span> run scholar-agent serve --open-browser</pre>
         </div>
       </div>
     </section>
@@ -1101,10 +1187,12 @@
         <span>TraceCite（引迹）</span>
         <span style="font-weight:400; color:var(--ink-2); font-size:13px;">· 上海交通大学 NLP 课程项目</span>
       </div>
-      <div class="footer-links">
-        <a href="https://github.com/HengtaoWu/TraceCite/blob/main/README.md" target="_blank" rel="noreferrer">README</a>
-        <a href="https://github.com/HengtaoWu/TraceCite" target="_blank" rel="noreferrer">GitHub</a>
-      </div>
+      <nav class="footer-links" aria-label="团队成员与项目仓库">
+        <a href="https://github.com/Magma1010" target="_blank" rel="noreferrer">Hao Li</a>
+        <a href="https://github.com/ETTTE1" target="_blank" rel="noreferrer">Chengze Yuan</a>
+        <a href="https://github.com/HengtaoWu" target="_blank" rel="noreferrer">Hengtao Wu</a>
+        <a class="repository" href="https://github.com/HengtaoWu/TraceCite" target="_blank" rel="noreferrer">GitHub</a>
+      </nav>
     </div>
   </footer>
 
@@ -1143,16 +1231,17 @@
 
       function setEdgeState(key, state) {
         const base = document.getElementById("edge-" + key);
-        const pkt = document.getElementById("pkt-" + key);
-        base.classList.remove("active", "done");
-        pkt.classList.remove("flowing", "done-flow");
-        if (state === "active") {
-          base.classList.add("active");
-          pkt.classList.add("flowing");
-        } else if (state === "done") {
-          base.classList.add("done");
-          pkt.classList.add("done-flow");
-        }
+        base.classList.toggle("active", state === "active");
+        base.classList.toggle("done", state === "done");
+      }
+
+      for (const edge of document.querySelectorAll(".edge-base")) {
+        const packet = document.createElementNS(edge.namespaceURI, "circle");
+        packet.setAttribute("class", "edge-packet");
+        packet.setAttribute("r", "3.8");
+        packet.setAttribute("aria-hidden", "true");
+        packet.style.offsetPath = `path("${edge.getAttribute("d")}")`;
+        edge.after(packet);
       }
 
       function setSubagents(stateText, color) {
@@ -1163,6 +1252,40 @@
         });
       }
 
+      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+      const controls = document.querySelector("#topbar-search .demo-controls");
+      const [pause, stop] = controls.children;
+      const replay = document.querySelector(".demo-replay");
+      const flightArrow = document.querySelector(".flight-arrow");
+      flightArrow.append(replay.firstElementChild.cloneNode(true));
+      const firstBatch = 0.06;
+      const completed = 0.96;
+      function startDemo(event) {
+        event.preventDefault();
+        const stage = document.getElementById("scroll-stage");
+        const distance = Math.max(1, stage.offsetHeight - window.innerHeight);
+        window.scrollTo({
+          top: window.scrollY + stage.getBoundingClientRect().top + distance * firstBatch + 1,
+          behavior: reducedMotion.matches ? "instant" : "smooth"
+        });
+      }
+      replay.addEventListener("click", startDemo);
+      document.getElementById("hero-submit-btn").addEventListener("click", startDemo);
+      function setPaused(paused) {
+        document.body.classList.toggle("demo-paused", paused);
+        pause.title = paused ? "继续调研演示" : "暂停调研演示";
+        pause.setAttribute("aria-label", pause.title);
+      }
+      pause.addEventListener("click", () => {
+        setPaused(!document.body.classList.contains("demo-paused"));
+        updateFromScroll();
+      });
+      stop.addEventListener("click", () => {
+        setPaused(false);
+        window.scrollTo({ top: 0, behavior: reducedMotion.matches ? "instant" : "smooth" });
+        document.getElementById("hero-submit-btn").focus({ preventScroll: true });
+      });
+      let lastPhase = -1;
       function updateFromScroll() {
         const heroSearch = document.getElementById("hero-search");
         const stage = document.getElementById("scroll-stage");
@@ -1178,55 +1301,57 @@
         const topbarSearch = document.getElementById("topbar-search");
         const s = scholars[currentScholar];
 
-        document.getElementById("hero-search-text").textContent = s.query;
-        document.getElementById("topbar-query").textContent = s.query;
-        document.getElementById("flight-text").textContent = s.query;
+        if (document.getElementById("hero-search-text").textContent !== s.query) {
+          for (const id of ["hero-search-text", "topbar-query", "flight-text"]) {
+            document.getElementById(id).textContent = s.query;
+          }
+        }
 
         const scrollRange = 220;
         const rawT = Math.max(0, Math.min(1, window.scrollY / scrollRange));
-        const ease = 1 - Math.pow(1 - rawT, 3);
+        const ease = rawT * rawT * (3 - 2 * rawT);
+        const mix = (start, end) => start + (end - start) * ease;
 
-        if (rawT <= 0.02) {
+        const docked = rawT === 1 || (reducedMotion.matches && rawT >= 0.5);
+        topbarSearch.inert = !docked;
+        if (p < firstBatch && document.body.classList.contains("demo-paused")) setPaused(false);
+        if (rawT === 0 || (reducedMotion.matches && rawT < 0.5)) {
           heroSearch.classList.remove("hidden-for-flight");
           topbarSearch.classList.remove("docked");
           flightEl.classList.remove("active");
-        } else if (rawT >= 0.98) {
+        } else if (docked) {
           heroSearch.classList.add("hidden-for-flight");
           topbarSearch.classList.add("docked");
           flightEl.classList.remove("active");
         } else {
+          const startBtn = document.getElementById("hero-submit-btn");
+          const start = startBtn.getBoundingClientRect();
+          const endWidth = replay.offsetWidth;
+          const endHeight = replay.offsetHeight;
+          const arrow = startBtn.lastElementChild.getBoundingClientRect();
           heroSearch.classList.add("hidden-for-flight");
           topbarSearch.classList.remove("docked");
           flightEl.classList.add("active");
-
-          const x = heroRect.left + (topRect.left - heroRect.left) * ease;
-          const y = heroRect.top + (topRect.top - heroRect.top) * ease;
-          const w = heroRect.width + (topRect.width - heroRect.width) * ease;
-          const h = heroRect.height + (topRect.height - heroRect.height) * ease;
-          const padL = 18 + (14 - 18) * ease;
-          const padR = 8 + (6 - 8) * ease;
-          const fontSize = 14.5 + (12.5 - 14.5) * ease;
-
-          flightEl.style.left = x + "px";
-          flightEl.style.top = y + "px";
-          flightEl.style.width = w + "px";
-          flightEl.style.height = h + "px";
-          flightEl.style.padding = "4px " + padR + "px 4px " + padL + "px";
-          flightEl.style.fontSize = fontSize + "px";
-
-          flightBtn.textContent = ease > 0.55 ? "→" : "启动调研 →";
-          flightBtn.style.padding = ease > 0.55 ? "4px 8px" : "9px 16px";
-          flightBtn.style.fontSize = ease > 0.55 ? "11px" : "13px";
+          flightEl.style.transform = `translate3d(${mix(heroRect.left, topRect.left)}px, ${mix(heroRect.top, topRect.top)}px, 0)`;
+          flightEl.style.width = mix(heroRect.width, topRect.width) + "px";
+          flightEl.style.height = mix(heroRect.height, topRect.height) + "px";
+          flightEl.style.padding = `0 ${mix(8, 6)}px 0 ${mix(18, 14)}px`;
+          flightEl.style.gap = mix(10, 8) + "px";
+          flightEl.style.fontSize = mix(14.5, 12.5) + "px";
+          flightBtn.style.width = mix(start.width, endWidth) + "px";
+          flightBtn.style.height = mix(start.height, endHeight) + "px";
+          flightBtn.style.fontSize = mix(13.5, 11) + "px";
+          flightBtn.firstElementChild.style.opacity = Math.max(0, 1 - ease * 3);
+          flightBtn.firstElementChild.style.transform = `translateX(${-12 * ease}px)`;
+          flightArrow.style.right = mix(start.right - arrow.left - arrow.width / 2, endWidth / 2) + "px";
         }
 
+        if (document.body.classList.contains("demo-paused")) return;
         document.getElementById("scroll-fill").style.width = Math.round(p * 100) + "%";
 
         const dot = document.getElementById("live-dot");
         const label = document.getElementById("live-stage-label");
         const drawer = document.getElementById("step-detail");
-
-        dot.classList.remove("running", "done");
-        edges.forEach((e) => setEdgeState(e, ""));
 
         // 按滚动进度计算四个阶段模型调用次数
         const auditP = Math.max(0, Math.min(1, (p - 0.38) / 0.28));
@@ -1250,7 +1375,12 @@
         document.getElementById("mc-cred").classList.toggle("ticking", credP > 0 && credP < 1);
         document.getElementById("mc-rep").classList.toggle("ticking", repP > 0 && repP < 1);
 
-        if (p < 0.06) {
+        const phase = [firstBatch, 0.2, 0.32, 0.44, 0.66, 0.84, completed, 2].findIndex(limit => p < limit);
+        if (lastPhase === phase) return;
+        lastPhase = phase;
+        dot.classList.remove("running", "done");
+        edges.forEach((e) => setEdgeState(e, ""));
+        if (p < firstBatch) {
           ["node-1", "node-2", "node-3", "node-4a", "node-4b", "node-4c", "node-5"].forEach((n) => setNodeState(n, "", "待启动"));
           setSubagents("待命", "var(--ink-3)");
           label.textContent = "已自动提交调研范围，继续向下滚动执行…";
@@ -1312,7 +1442,7 @@
           setSubagents("已完成", "var(--success)");
           label.textContent = "Batch 4 / 5 · 正在核验高声望学者头衔与 GitHub/HF 生态…";
           drawer.innerHTML = "<strong>04-C · 学者与开源生态</strong><span>核验 IEEE Fellow 等头衔来源并采集 GitHub Star/Fork 与 Hugging Face 下载量。</span>";
-        } else if (p < 0.96) {
+        } else if (p < completed) {
           dot.classList.add("running");
           ["node-1", "node-2", "node-3", "node-4a", "node-4b", "node-4c"].forEach((n) => setNodeState(n, "done"));
           setNodeState("node-1", "done", "实体已锁定");
@@ -1336,41 +1466,34 @@
           label.textContent = "Batch 5 / 5 · 调研完成，全部证据与报告已就绪";
           drawer.innerHTML = "<strong>05 · 终审交付</strong><span>全部证据已导出为 HTML / PDF 报告与 CSV / JSON 结构化证据表。</span>";
         }
+        const running = p >= firstBatch && p < completed;
+        topbarSearch.classList.toggle("running-demo", running);
+        controls.inert = !running;
+        replay.inert = running;
+        replay.title = p >= completed ? "重新播放调研演示" : "启动调研演示";
+        replay.setAttribute("aria-label", replay.title);
       }
 
       let ticking = false;
       window.addEventListener("scroll", () => {
         if (!ticking) {
           requestAnimationFrame(() => {
-            document.getElementById("copy-cmd").addEventListener("click", (e) => {
-        const text = document.getElementById("cmd-text").textContent;
-        navigator.clipboard?.writeText(text).then(() => {
-          e.target.textContent = "已复制";
-          setTimeout(() => { e.target.textContent = "复制命令"; }, 1500);
-        }).catch(() => {});
-      });
-
-      updateFromScroll();
+            updateFromScroll();
             ticking = false;
           });
           ticking = true;
         }
       }, { passive: true });
       window.addEventListener("resize", updateFromScroll, { passive: true });
+      reducedMotion.addEventListener("change", updateFromScroll);
+      document.fonts.ready.then(updateFromScroll);
 
       document.querySelectorAll(".preset-pills button").forEach((btn) => {
         btn.addEventListener("click", () => {
           currentScholar = btn.dataset.scholar;
           document.querySelectorAll(".preset-pills button").forEach((b) => b.classList.toggle("active", b === btn));
-          document.getElementById("copy-cmd").addEventListener("click", (e) => {
-        const text = document.getElementById("cmd-text").textContent;
-        navigator.clipboard?.writeText(text).then(() => {
-          e.target.textContent = "已复制";
-          setTimeout(() => { e.target.textContent = "复制命令"; }, 1500);
-        }).catch(() => {});
-      });
-
-      updateFromScroll();
+          lastPhase = -1;
+          updateFromScroll();
         });
       });
 
@@ -1440,7 +1563,8 @@
       });
 
       document.getElementById("copy-cmd").addEventListener("click", (e) => {
-        const text = document.getElementById("cmd-text").textContent;
+        const text = document.getElementById("cmd-text").textContent
+          .split("\n").filter(line => line && !line.startsWith("#")).join(" &&\n");
         navigator.clipboard?.writeText(text).then(() => {
           e.target.textContent = "已复制";
           setTimeout(() => { e.target.textContent = "复制命令"; }, 1500);
